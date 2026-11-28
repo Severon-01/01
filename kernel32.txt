@@ -1,0 +1,742 @@
+#################################################
+ТАК ВЫДЕЛЯЕТСЯ ВАЖНЫЙ ТЕКСТ ДЛЯ КАЖДОЙ ТЕХНОЛОГИИ
+#################################################
+
+
+
+ВОПРОС 1. ФАКТОРЫ ДИЗАЙНА СЕТИ (сетевая связность)
+
+R1 (маршрутизатор ISR4331 или 1941)
+Соединение: G0/0/0 <-> SW1 Fa0/1 (прямой кабель Copper Straight-Through) [если взял 1941 — используй порт G0/0]
+Адресация: подинтерфейс .10 (192.168.10.1 /24 — шлюз STAFF) и подинтерфейс .20 (192.168.20.1 /24 — шлюз GUEST)
+SW1 (коммутатор 2960-24TT)
+Соединения: Fa0/1 <-> R1 (Trunk) | Fa0/2 <-> PC1 (Access VLAN 10) | Fa0/3 <-> PC2 (Access VLAN 20) | порты Fa0/4 - 24 и G0/1 - 2 отключаем в целях безопасности
+PC1 (компьютер PC-PT — отдел сотрудников STAFF, VLAN 10)
+IP: 192.168.10.10 | Маска: 255.255.255.0 | Шлюз: 192.168.10.1
+PC2 (компьютер PC-PT — гостевая сеть GUEST, VLAN 20)
+IP: 192.168.20.10 | Маска: 255.255.255.0 | Шлюз: 192.168.20.1
+
+#R1
+enable
+configure terminal
+hostname R1
+no ip domain-lookup
+###########################################################
+service password-encryption
+security passwords min-length 8
+enable secret qwerty123
+username qwerty privilege 15 secret qwerty123
+ip domain-name qwerty.local
+crypto key generate rsa modulus 1024
+ip ssh version 2
+banner motd "Authorized access only"
+login block-for 120 attempts 3 within 60
+login on-failure log
+login on-success log
+line console 0
+ password qwerty123
+ login
+ exec-timeout 5 0
+exit
+line vty 0 4
+ login local
+ transport input ssh
+ exec-timeout 5 0
+exit
+#############################################################
+interface gigabitEthernet 0/0/0
+ no shutdown
+exit
+interface gigabitEthernet 0/0/0.10
+ encapsulation dot1Q 10
+ ip address 192.168.10.1 255.255.255.0
+exit
+interface gigabitEthernet 0/0/0.20
+ encapsulation dot1Q 20
+ ip address 192.168.20.1 255.255.255.0
+exit
+end
+write memory
+
+#SW1
+enable
+configure terminal
+hostname SW1
+no ip domain-lookup
+#####################################
+service password-encryption
+enable secret qwerty123
+banner motd "Authorized access only"
+line console 0
+ password qwerty123
+ login
+ exec-timeout 5 0
+exit
+line vty 0 15
+ password qwerty123
+ login
+ exec-timeout 5 0
+exit
+vlan 10
+ name STAFF
+vlan 20
+ name GUEST
+exit
+interface fastEthernet 0/1
+ switchport mode trunk
+ switchport nonegotiate
+ no shutdown
+exit
+interface fastEthernet 0/2
+ switchport mode access
+ switchport access vlan 10
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+ switchport port-security
+ switchport port-security maximum 1
+ switchport port-security mac-address sticky
+ switchport port-security violation restrict
+ no shutdown
+exit
+interface fastEthernet 0/3
+ switchport mode access
+ switchport access vlan 20
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+ switchport port-security
+ switchport port-security maximum 1
+ switchport port-security mac-address sticky
+ switchport port-security violation restrict
+ no shutdown
+exit
+interface range fastEthernet 0/4 - 24, gigabitEthernet 0/1 - 2
+ shutdown
+exit
+##################################
+end
+write memory
+
+
+
+
+
+
+
+Вопрос 2. Выбор корневого моста STP между тремя коммутаторами
+Соединения и порты:
+SW0 (2960-24TT — назначаем главным Root Bridge, priority 4096)
+Соединения: Fa0/1 <-> SW1 Fa0/1 (кроссовый кабель) | Fa0/2 <-> SW2 Fa0/1 (кроссовый кабель)
+SW1 (2960-24TT — назначаем резервным Secondary Root, priority 8192)
+Соединения: Fa0/1 <-> SW0 Fa0/1 (кроссовый) | Fa0/2 <-> SW2 Fa0/2 (кроссовый) | Fa0/3 <-> PC1 (прямой кабель, Access VLAN 10)
+SW2 (2960-24TT — обычный коммутатор доступа, priority 32768 по умолчанию)
+Соединения: Fa0/1 <-> SW0 Fa0/2 (кроссовый) | Fa0/2 <-> SW1 Fa0/2 (кроссовый) | Fa0/3 <-> PC2 (прямой кабель, Access VLAN 10)
+PC1 и PC2 (компьютеры PC-PT в VLAN 10 STAFF)
+PC1: IP 192.168.10.11 / 255.255.255.0 | PC2: IP 192.168.10.12 / 255.255.255.0
+
+На всех трех коммутаторах создаем VLAN 10 и 20, 
+настраиваем транки с отключением DTP (nonegotiate) и базовую безопасность (пароли, баннер, таймер, BPDU Guard, Sticky). 
+На SW0 ставим приоритет 4096 (станет Root Bridge), на SW1 — 8192 (резервный), на SW2 — оставляем 32768.
+
+На SW0:
+enable
+configure terminal
+hostname SW0
+no ip domain-lookup
+service password-encryption
+enable secret qwerty123
+banner motd "Root Bridge SW0"
+line console 0
+ password qwerty123
+ login
+ exec-timeout 5 0
+exit
+line vty 0 15
+ password qwerty123
+ login
+ exec-timeout 5 0
+exit
+vlan 10
+ name STAFF
+vlan 20
+ name GUEST
+exit
+###########################################
+spanning-tree mode rapid-pvst
+spanning-tree vlan 1,10,20 priority 4096
+interface range fastEthernet 0/1 - 2
+ switchport mode trunk
+ switchport nonegotiate
+ no shutdown
+###########################################
+exit
+end
+write memory
+
+На SW1:
+enable
+configure terminal
+hostname SW1
+no ip domain-lookup
+service password-encryption
+enable secret qwerty123
+banner motd "Secondary Root SW1"
+line console 0
+ password qwerty123
+ login
+ exec-timeout 5 0
+exit
+line vty 0 15
+ password qwerty123
+ login
+ exec-timeout 5 0
+exit
+vlan 10
+ name STAFF
+vlan 20
+ name GUEST
+exit
+###############################
+spanning-tree mode rapid-pvst
+spanning-tree vlan 1,10,20 priority 8192
+interface range fastEthernet 0/1 - 2
+ switchport mode trunk
+ switchport nonegotiate
+ no shutdown
+exit
+interface fastEthernet 0/3
+ switchport mode access
+ switchport access vlan 10
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+ switchport port-security
+ switchport port-security maximum 1
+ switchport port-security mac-address sticky
+ no shutdown
+exit
+##############################
+end
+write memory
+
+На SW2:
+enable
+configure terminal
+hostname SW2
+no ip domain-lookup
+service password-encryption
+enable secret qwerty123
+banner motd "Access Switch SW2"
+line console 0
+ password qwerty123
+ login
+ exec-timeout 5 0
+exit
+line vty 0 15
+ password qwerty123
+ login
+ exec-timeout 5 0
+exit
+vlan 10
+ name STAFF
+vlan 20
+ name GUEST
+exit
+##############################
+spanning-tree mode rapid-pvst
+interface range fastEthernet 0/1 - 2
+ switchport mode trunk
+ switchport nonegotiate
+ no shutdown
+exit
+interface fastEthernet 0/3
+ switchport mode access
+ switchport access vlan 10
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+ switchport port-security
+ switchport port-security maximum 1
+ switchport port-security mac-address sticky
+ no shutdown
+exit
+##############################
+end
+write memory
+
+#проверка - show spanning-tree vlan 10
+
+
+
+
+
+
+
+
+Вопрос 3. AAA: Authentication, Authorization, Accounting
+
+#локальный ААА:
+R1 (маршрутизатор ISR4331 или 1941 — настраиваем локальную AAA + защиту от перебора паролей)
+Соединение: G0/0/0 <-> SW1 Fa0/1 (прямой кабель) [для 1941 — порт G0/0]
+IP-адрес G0/0/0: 192.168.10.1 / 255.255.255.0
+SW1 (коммутатор 2960-24TT — работает как обычный L2-коммутатор)
+Соединения: Fa0/1 <-> R1 | Fa0/2 <-> PC1 (прямые кабели)
+PC1 (компьютер PC-PT)
+IP: 192.168.10.10 | Маска: 255.255.255.0 | Шлюз: 192.168.10.1
+
+#Вставить на R1:
+enable
+configure terminal
+hostname R1
+no ip domain-lookup
+service password-encryption
+enable secret qwerty123
+###############################################
+username qwerty privilege 15 secret qwerty123
+username qwerty1 privilege 1 secret qwerty123
+aaa new-model
+aaa authentication login default local
+aaa authentication login QWERTY local
+aaa authorization exec default local
+ip domain-name qwerty.local
+crypto key generate rsa modulus 1024
+ip ssh version 2
+login block-for 120 attempts 3 within 60
+login on-failure log
+login on-success log
+logging buffered 16384
+banner motd "AAA Protected Router"
+line console 0
+ login authentication QWERTY
+ exec-timeout 5 0
+exit
+line vty 0 4
+ login authentication default
+ transport input ssh
+ exec-timeout 5 0
+#########################################
+exit
+interface gigabitEthernet 0/0/0
+ ip address 192.168.10.1 255.255.255.0
+ no shutdown
+exit
+end
+write memory
+
+
+#RADIUS-сервер AAA
+Сначала настрой Server-AAA через графическую оболочку:
+1. Server → Desktop → IP Configuration: IP 192.168.1.100, маска 255.255.255.0, шлюз 192.168.1.1.
+2. Server → Services → AAA → Service: On.
+3. В Network Configuration добавь клиент: Client Name R1; Client IP 192.168.1.1; Secret radiuskey123; Server Type RADIUS; нажми Add.
+4. В User Setup добавь admin / Cisco123 и guest / Guest123. Каждый раз нажми Add.
+
+#на R1:
+configure terminal
+###################################################
+radius-server host 192.168.1.100 key radiuskey123
+aaa authentication login default group radius local
+aaa authorization exec default group radius local
+aaa accounting exec default start-stop group radius
+###################################################
+end
+write memory
+#!!!!!если не работает, попробуй следующие команды, если работает, оставь как есть 
+configure terminal
+radius server RAD
+ address ipv4 192.168.1.100 auth-port 1812 acct-port 1813
+ key radiuskey123
+exit
+aaa authentication login default group radius local
+aaa authorization exec default group radius local
+aaa accounting exec default start-stop group radius
+end
+write memory
+
+
+
+
+
+
+
+
+
+Вопрос 4. Основные компоненты криптографии. Симметричное шифрование
+Самый быстрый и безотказный способ показать симметричное шифрование в CPT (без необходимости перезагружать роутеры ради лицензий) — 
+настроить зашифрованный канал SSHv2 (который шифрует весь трафик сессии симметричным алгоритмом AES) 
+и показать зашифрованный пакет в режиме Simulation + вывод show ssh
+
+#R1
+enable
+configure terminal
+hostname R1
+no ip domain-lookup
+########################################
+service password-encryption
+enable secret qwerty123
+username qwerty privilege 15 secret qwerty123
+ip domain-name qwerty.local
+crypto key generate rsa modulus 1024
+ip ssh version 2
+banner motd "Symmetric AES Encryption Demo"
+line vty 0 4
+ login local
+ transport input ssh
+exit
+########################################
+interface gigabitEthernet 0/0/0
+ ip address 192.168.10.1 255.255.255.0
+ no shutdown
+exit
+end
+write memory
+
+
+
+
+
+
+
+
+
+ВОПРОС 5. ПРИМЕР АСИММЕТРИЧНОГО ШИФРОВАНИЯ
+Для генерации асимметричной пары ключей RSA обязательно нужны две вещи: уникальное имя хоста (hostname R1-pavlov) 
+и доменное имя (ip domain-name pavlov.local). Генерируем ключ длиной 2048 бит, включаем SSH версии 2 (ip ssh version 2), 
+задаем таймаут (ip ssh time-out 60) и лимит попыток (ip ssh authentication-retries 3), 
+а на VTY запрещаем небезопасный Telnet (transport input ssh)
+
+#R1
+enable
+configure terminal
+hostname R1
+no ip domain-lookup
+###########################################
+service password-encryption
+enable secret qwerty123
+username qwerty privilege 15 secret qwerty123
+ip domain-name qwerty.local
+crypto key generate rsa modulus 2048
+ip ssh version 2
+ip ssh time-out 60
+ip ssh authentication-retries 3
+banner motd "Asymmetric RSA SSHv2"
+line console 0
+ password qwerty123
+ login
+ exec-timeout 5 0
+exit
+line vty 0 4
+ login local
+ transport input ssh
+ exec-timeout 5 0
+exit
+##############################################
+interface gigabitEthernet 0/0/0
+ ip address 192.168.10.1 255.255.255.0
+ no shutdown
+exit
+end
+write memory
+
+
+
+
+
+
+
+ВОПРОС 6. ACL и ASA
+Мы создаем два списка: 1) Extended ACL на входе гостевой сети g0/0/0.20 (in) —
+запрещаем гостям пинговать сотрудников (192.168.10.0/24) и лезть по SSH на роутер, 
+но разрешаем заходить на веб-сервер 192.168.30.10 по HTTP/HTTPS; 2)
+Standard ACL на line vty — разрешаем удаленное управление роутером только с ПК администратора 192.168.10.10. 
+
+#R1
+enable
+configure terminal
+hostname R1
+no ip domain-lookup
+enable secret qwerty123
+username qwerty privilege 15 secret qwerty123
+ip domain-name qwerty.local
+crypto key generate rsa modulus 1024
+ip ssh version 2
+interface gigabitEthernet 0/0/0
+ no shutdown
+exit
+interface gigabitEthernet 0/0/0.10
+ encapsulation dot1Q 10
+ ip address 192.168.10.1 255.255.255.0
+exit
+interface gigabitEthernet 0/0/0.20
+ encapsulation dot1Q 20
+ ip address 192.168.20.1 255.255.255.0
+exit
+interface gigabitEthernet 0/0/0.30
+ encapsulation dot1Q 30
+ ip address 192.168.30.1 255.255.255.0
+exit
+###############################################################
+ip access-list extended ACL_GUEST
+ deny icmp 192.168.20.0 0.0.0.255 192.168.10.0 0.0.0.255
+ deny tcp 192.168.20.0 0.0.0.255 host 192.168.20.1 eq 22
+ permit tcp 192.168.20.0 0.0.0.255 host 192.168.30.10 eq 80
+ permit tcp 192.168.20.0 0.0.0.255 host 192.168.30.10 eq 443
+ permit ip any any
+exit
+interface gigabitEthernet 0/0/0.20
+ ip access-group ACL_GUEST in
+exit
+ip access-list standard ACL_VTY
+ permit host 192.168.10.10
+ deny any
+exit
+line vty 0 4
+ access-class ACL_VTY
+ login local
+ transport input ssh
+exit
+################################################################
+end
+write memory
+
+#на ASA - тут все важно
+enable
+configure terminal
+hostname ASA
+enable password qwerty123
+interface gigabitEthernet 1/1
+ nameif inside
+ security-level 100
+ ip address 192.168.1.1 255.255.255.0
+ no shutdown
+exit
+interface gigabitEthernet 1/2
+ nameif outside
+ security-level 0
+ ip address 209.165.200.1 255.255.255.0
+ no shutdown
+exit
+dhcpd address 192.168.1.10-192.168.1.50 inside
+dhcpd dns 8.8.8.8 interface inside
+dhcpd enable inside
+object network OBJ_INSIDE
+ subnet 192.168.1.0 255.255.255.0
+ nat (inside,outside) dynamic interface
+exit
+access-list OUTSIDE_IN extended permit icmp any any
+access-list OUTSIDE_IN extended permit tcp any host 192.168.1.10 eq 80
+access-group OUTSIDE_IN in interface outside
+policy-map global_policy
+ class inspection_default
+  inspect icmp
+ exit
+exit
+write memory
+
+#также можно вставить на ASA вот это 
+configure terminal
+class-map inspection_default
+ match default-inspection-traffic
+ exit
+policy-map global_policy
+ class inspection_default
+  inspect icmp
+  exit
+ exit
+service-policy global_policy global
+end
+write memory
+
+
+
+
+
+
+
+
+ВОПРОС 7. VPN. ПОЛИТИКА ISAKMP. ПОЛИТИКА IPSEC
+# 10.0.0.0 подсети это между испом и р1 р2
+#если нет лицензии: 
+license boot level securityk9
+end
+write memory
+reload
+
+#если не настроен ИСП, настрой его:
+enable
+configure terminal
+hostname ISP
+no ip domain-lookup
+interface GigabitEthernet0/0/0
+ ip address 10.0.0.2 255.255.255.252
+ no shutdown
+ exit
+interface GigabitEthernet0/0/1
+ ip address 10.0.1.2 255.255.255.252
+ no shutdown
+ exit
+end
+write memory
+
+#R1
+enable
+configure terminal
+hostname R1
+no ip domain-lookup
+interface GigabitEthernet0/0/0
+ ip address 192.168.1.1 255.255.255.0
+ no shutdown
+ exit
+interface GigabitEthernet0/0/1
+ ip address 10.0.0.1 255.255.255.252
+ no shutdown
+ exit
+#########################################################
+ip route 0.0.0.0 0.0.0.0 10.0.0.2
+ip access-list extended VPN-TRAFFIC
+ permit ip 192.168.1.0 0.0.0.255 192.168.2.0 0.0.0.255
+ exit
+crypto isakmp policy 10
+ encryption aes 256
+ hash sha
+ authentication pre-share
+ group 2
+ lifetime 86400
+ exit
+crypto isakmp key VPNKEY123 address 10.0.1.1
+crypto ipsec transform-set TS esp-aes 256 esp-sha-hmac
+ mode tunnel
+ exit
+crypto map CMAP 10 ipsec-isakmp
+ set peer 10.0.1.1
+ set transform-set TS
+ match address VPN-TRAFFIC
+ exit
+interface GigabitEthernet0/0/1
+ crypto map CMAP
+ exit
+########################################################
+end
+write memory
+
+#R2
+enable
+configure terminal
+hostname R2
+no ip domain-lookup
+interface GigabitEthernet0/0/0
+ ip address 192.168.2.1 255.255.255.0
+ no shutdown
+ exit
+interface GigabitEthernet0/0/1
+ ip address 10.0.1.1 255.255.255.252
+ no shutdown
+ exit
+#################################################
+ip route 0.0.0.0 0.0.0.0 10.0.1.2
+ip access-list extended VPN-TRAFFIC
+ permit ip 192.168.2.0 0.0.0.255 192.168.1.0 0.0.0.255
+ exit
+crypto isakmp policy 10
+ encryption aes 256
+ hash sha
+ authentication pre-share
+ group 2
+ lifetime 86400
+ exit
+crypto isakmp key VPNKEY123 address 10.0.0.1
+crypto ipsec transform-set TS esp-aes 256 esp-sha-hmac
+ mode tunnel
+ exit
+crypto map CMAP 10 ipsec-isakmp
+ set peer 10.0.0.1
+ set transform-set TS
+ match address VPN-TRAFFIC
+ exit
+interface GigabitEthernet0/0/1
+ crypto map CMAP
+ exit
+#################################################
+end
+write memory
+
+#ip access-list extended VPN-TRAFFIC — crypto ACL: какой трафик шифровать (LAN1 ↔ LAN2). На R2 он зеркальный
+crypto isakmp policy 10 — политика ISAKMP, фаза 1 (номер 10 это приоритет политики)
+encryption aes 256 / hash sha — шифрование AES-256 и хеш SHA для защиты управляющего канала
+authentication pre-share / group 2 — аутентификация по общему ключу и группа Diffie-Hellman 2
+crypto isakmp key VPNKEY123 address 10.0.1.1 — общий ключ для соседа с этим адресом (должен быть одинаковым с обеих сторон)
+crypto ipsec transform-set TS esp-aes 256 esp-sha-hmac — политика IPsec, фаза 2: ESP с шифрованием AES-256 и контролем целостности SHA
+mode tunnel — туннельный режим: пакет шифруется целиком вместе с исходными адресами
+crypto map CMAP 10 ipsec-isakmp — запись crypto map, связывающая peer, transform-set и ACL
+set peer / set transform-set / match address — адрес второго роутера, набор защиты и ACL интересного трафика
+crypto map CMAP (на WAN-интерфейсе) — включает VPN на внешнем интерфейсе
+
+
+
+
+
+
+Вопрос 8. IPS и ZPF
+#одновременно на одном устройстве эти две технологии лучше не ставить!
+
+#межсетевой экран ZPF на R1
+enable
+configure terminal
+zone security IN-ZONE
+zone security OUT-ZONE
+ip access-list extended IN-NET
+ permit ip 192.168.1.0 0.0.0.255 any
+ exit
+class-map type inspect match-all IN-NET-CLASS
+ match access-group name IN-NET
+ exit
+policy-map type inspect IN-TO-OUT-POLICY
+ class type inspect IN-NET-CLASS
+  inspect
+  exit
+ exit
+zone-pair security IN-TO-OUT source IN-ZONE destination OUT-ZONE
+ service-policy type inspect IN-TO-OUT-POLICY
+ exit
+interface GigabitEthernet0/0
+ zone-member security IN-ZONE
+ exit
+interface GigabitEthernet0/1
+ zone-member security OUT-ZONE
+ exit
+end
+write memory
+
+#IPS на R1
+enable
+mkdir ipsdir
+configure terminal
+ip ips config location flash:ipsdir
+ip ips name iosips
+service timestamps log datetime msec
+logging host 192.168.1.50
+#192.168.1.50 - это сервер сислог
+ip ips signature-category
+category all
+retired true
+exit
+category ios_ips basic
+retired false
+exit
+exit
+#нажми ентер
+interface GigabitEthernet0/0
+ ip ips iosips out
+ exit
+#g0/0 - интерфейс в сторону сислога
+ip ips signature-definition
+signature 2004 0
+status
+retired false
+enabled true
+exit
+engine
+event-action produce-alert
+event-action deny-packet-inline
+exit
+exit
+exit
+end
+wr
